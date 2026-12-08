@@ -22,15 +22,18 @@
 // resample maps to a rectangle of slots. The optimiser keeps its own copies
 // of the targets and the canvas occupancy; Update*() refresh parts of them.
 //
-// Organised for small local edits:
+// Organised for small local edits (the reaches are in region.h):
 //   * BeginSchedule() restricts optimisation to a rectangle of slots (the
-//     rest stay frozen) and collects the targets near it; an iteration only
-//     visits those. Frozen generators are binned into a kNN grid once per
-//     schedule; only the active ones are re-binned each iteration.
-//   * Extract() keeps every cell polygon between calls and only re-clips the
-//     cells near what changed since the previous extraction.
+//     rest stay frozen) and collects the targets within reach::kTargets of
+//     it; an iteration only visits those. Frozen generators are binned into a
+//     kNN grid once per schedule; only the active ones are re-binned each
+//     iteration.
+//   * Every Update*() and BeginSchedule() adds the area it touched to a
+//     DirtyRegion. Extract() keeps every cell polygon between calls and only
+//     re-clips the cells within reach::kExtract of those boxes, then clears
+//     them.
 //   * Extract() only clips the surface band. A generator whose surroundings
-//     (kBandSpacings around it) are uniformly inside or outside on the canvas
+//     (reach::kBand around it) are uniformly inside or outside on the canvas
 //     is "deep": its cell lies on one side of the surface, so it takes that
 //     label and gets no polygon. Every clipped polygon then checks its
 //     neighbours; a deep neighbour with the opposite label touches the
@@ -41,6 +44,7 @@
 //     summed in order, so results do not depend on the thread count.
 // ---------------------------------------------------------------------------
 #include "voromesh/parallel.h"
+#include "voromesh/region.h"
 #include "voromesh/shape2d.h"
 
 #include <array>
@@ -116,27 +120,27 @@ public:
 
     // ---- Targets: the points the Voronoi boundary should pass through -------
     void SetTargets(const std::vector<Vec2> &slots);
-    /// Copies slots[s] for every s in `dirty` (grows the target array if needed).
+    /// Copies slots[s] for every s in `dirty` (grows the target array if
+    /// needed) and marks the points' new positions dirty.
     void UpdateTargets(const std::vector<int> &dirty, const std::vector<Vec2> &slots);
 
     // ---- Occupancy: dense row-major 8x8-voxel tile masks (see Canvas) --------
     void SetOccupancy(const std::vector<uint64_t> &masks, int tilesX, int tilesY, float voxelSize);
-    /// Copies tiles [tx0,tx1) x [ty0,ty1) of `masks`.
-    void UpdateOccupancy(const std::vector<uint64_t> &masks, int tx0, int ty0, int tx1, int ty1);
+    /// Copies the tiles in `tiles` of `masks` and marks them dirty.
+    void UpdateOccupancy(const std::vector<uint64_t> &masks, const CellRect &tiles);
 
     // ---- Generators: row-major slotsW x slotsH slots --------------------------
     /// Copies all slots and begins a global schedule of `iterations` steps.
     /// `slotCellSize` is the world size of one slot cell (the Poisson grid cell).
     void SetGenerators(const Vec2 *slots, int slotsW, int slotsH, float slotCellSize);
-    /// Copies slots [cx0,cx1) x [cy0,cy1) of the full row-major `slots`.
-    void UpdateGenerators(const Vec2 *slots, int cx0, int cy0, int cx1, int cy1);
+    /// Copies the slots in `cells` of the full row-major `slots` and marks them dirty.
+    void UpdateGenerators(const Vec2 *slots, const CellRect &cells);
 
     /// Restarts Adam and the lr schedule, with the milestones scaled to
-    /// `iterations` steps. Only generators whose slot lies in
-    /// [cx0,cx1) x [cy0,cy1) move; targets farther than two spacings outside
-    /// that rectangle are ignored.
-    void BeginSchedule(int iterations, int cx0, int cy0, int cx1, int cy1);
-    void BeginSchedule(int iterations) { BeginSchedule(iterations, 0, 0, mSlotsW, mSlotsH); }
+    /// `iterations` steps. Only generators whose slot lies in `cells` move;
+    /// targets farther than reach::kTargets outside that rectangle are ignored.
+    void BeginSchedule(int iterations, const CellRect &cells);
+    void BeginSchedule(int iterations) { BeginSchedule(iterations, CellRect{0, 0, mSlotsW, mSlotsH}); }
 
     /// Runs `iterations` steps of the current schedule. Returns CPU time in ms.
     float Step(int iterations);
@@ -153,10 +157,10 @@ public:
     /// owners of the target points near them.
     VoroMesh2D Extract();
 
-    /// Half-width of the canvas window that decides deep vs. band, in spacings.
-    static constexpr float kBandSpacings = 2.0f;
+    /// What changed since the last Extract().
+    const DirtyRegion &Dirty() const { return mDirty; }
 
-    int                    Iteration() const { return mIteration; }
+    int                  Iteration() const { return mIteration; }
     int                    ScheduleLength() const { return mScheduleLength; }
     int                    NumSlots() const { return mSlotsW * mSlotsH; }
     const OptimizerParams &Params() const { return mParams; }
@@ -197,8 +201,7 @@ private:
     void Assemble(VoroMesh2D &mesh) const;
     bool Occupied(Vec2 p) const;
     int  Classify(Vec2 g) const; // 0 deep outside, 1 deep inside, -1 surface band
-    void UpdateTileClass(int tx0, int ty0, int tx1, int ty1);
-    void MarkDirty(float x0, float y0, float x1, float y1);
+    void UpdateTileClass(const CellRect &tiles);
 
     float           mWidth, mHeight, mSpacing;
     OptimizerParams mParams;
@@ -235,10 +238,9 @@ private:
     std::vector<int>  mTargetOwner;
     std::vector<int>  mLive; // scratch: live slots
     PointGrid         mAllGrid;
-    bool              mCellsValid  = false;
-    bool              mOwnersValid = false;
-    bool              mDirty      = false;
-    float             mDirtyBox[4] = {};
+    bool              mCellsValid  = false; // false: Extract() clips every cell
+    bool              mOwnersValid = false; // false: Extract() re-owns every target
+    DirtyRegion       mDirty;               // changed since the last Extract()
 };
 
 } // namespace voromesh

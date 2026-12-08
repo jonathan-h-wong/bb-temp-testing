@@ -120,11 +120,6 @@ struct EditTiming
     int    labelUploads = 0;                           // surface points whose component label changed
 };
 
-struct Region
-{
-    int cx0, cy0, cx1, cy1; // Poisson cells / generator slots
-};
-
 class Editor
 {
 public:
@@ -150,8 +145,9 @@ public:
     }
 
     /// One brush stamp through the whole local pipeline. Returns false (and
-    /// does nothing else) if the stamp did not change the canvas.
-    bool Stamp(Vec2 c, float brush, bool add, EditTiming &t, Region &region)
+    /// does nothing else) if the stamp did not change the canvas. `region`
+    /// receives the stamp's footprint at each stage.
+    bool Stamp(Vec2 c, float brush, bool add, EditTiming &t, voromesh::EditRegion &region)
     {
         auto t0 = Clock::now();
         voromesh::Canvas::Edit e = mCanvas.StampDisc(c, brush, add);
@@ -159,21 +155,22 @@ public:
         if (!e.Changed())
             return false;
 
+        region.disc  = voromesh::Box::Around(c, brush);
+        region.tiles = e.tiles;
         mOpt.UpdateTargets(e.dirtySlots, mCanvas.TargetSlots());
-        mOpt.UpdateOccupancy(mCanvas.InsideMasks(), e.tx0, e.ty0, e.tx1, e.ty1);
+        mOpt.UpdateOccupancy(mCanvas.InsideMasks(), region.tiles);
         auto t2 = Clock::now();
 
-        // Generators within two Poisson radii of the disc are replaced.
-        float margin = brush + 2.0f * mRadius, cs = mSampler->CellSize();
-        region.cx0 = std::max(int(std::floor((c.x - margin) / cs)), 0);
-        region.cy0 = std::max(int(std::floor((c.y - margin) / cs)), 0);
-        region.cx1 = std::min(int(std::ceil((c.x + margin) / cs)), mSampler->GridW());
-        region.cy1 = std::min(int(std::ceil((c.y + margin) / cs)), mSampler->GridH());
-        t.poissonInnerMs = mSampler->Resample(region.cx0, region.cy0, region.cx1, region.cy1);
-        mOpt.UpdateGenerators(Slots(), region.cx0, region.cy0, region.cx1, region.cy1);
+        // Generators within reach of the disc are re-darted, then optimised.
+        voromesh::Box resample = voromesh::Box::Around(c, brush + voromesh::reach::kResample * mRadius);
+        region.cells = voromesh::CellRect::Covering(resample, mSampler->CellSize(), mSampler->GridW(),
+                                                    mSampler->GridH());
+        const voromesh::CellRect &cells = region.cells;
+        t.poissonInnerMs = mSampler->Resample(cells.x0, cells.y0, cells.x1, cells.y1);
+        mOpt.UpdateGenerators(Slots(), cells);
         auto t3 = Clock::now();
 
-        mOpt.BeginSchedule(mLocalIterations, region.cx0, region.cy0, region.cx1, region.cy1);
+        mOpt.BeginSchedule(mLocalIterations, cells);
         t.optimizeInnerMs = mOpt.Optimize();
         auto t4 = Clock::now();
 
@@ -194,7 +191,7 @@ public:
         t.ownersMs     = mMesh.ownersMs;
         t.removed    = e.removed;
         t.added      = e.added;
-        t.slots      = (region.cx1 - region.cx0) * (region.cy1 - region.cy0);
+        t.slots      = region.cells.Count();
         t.clipped    = mMesh.clippedCells;
         t.cellsMs    = mMesh.cellsMs;
         t.assemblyMs = mMesh.assemblyMs;
@@ -752,12 +749,12 @@ int Run(const Options &opt)
 
     // Runs one stamp, records stats, and refreshes the draw buffers.
     auto stamp = [&](Vec2 c, float r, bool add) {
-        Region region;
+        voromesh::EditRegion region;
         if (!editor.Stamp(c, r, add, last, region))
             return false;
         stats.edits.push_back(last);
-        float cs = editor.Sampler().CellSize();
-        flashes.push_back({region.cx0 * cs, region.cy0 * cs, region.cx1 * cs, region.cy1 * cs, 0.0f});
+        voromesh::Box optimised = region.cells.ToBox(editor.Sampler().CellSize());
+        flashes.push_back({optimised.x0, optimised.y0, optimised.x1, optimised.y1, 0.0f});
         draw.Build(editor.Mesh(), editor.Tracker(), editor.Canvas());
         return true;
     };

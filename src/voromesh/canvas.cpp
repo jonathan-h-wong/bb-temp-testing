@@ -217,10 +217,7 @@ Canvas::Edit Canvas::StampDisc(Vec2 c, float radius, bool inside)
         e.dirtySlots.push_back(tile.slots[bit]);
     }
 
-    e.tx0 = i0 >> kTileLog2;
-    e.ty0 = j0 >> kTileLog2;
-    e.tx1 = (i1 >> kTileLog2) + 1;
-    e.ty1 = (j1 >> kTileLog2) + 1;
+    e.tiles = CellRect{i0 >> kTileLog2, j0 >> kTileLog2, (i1 >> kTileLog2) + 1, (j1 >> kTileLog2) + 1};
     return e;
 }
 

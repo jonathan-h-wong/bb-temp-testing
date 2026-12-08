@@ -239,12 +239,19 @@ void VoroOptimizer::SetTargets(const std::vector<Vec2> &slots)
     mOwnersValid = false;
 }
 
+// A deleted point needs no box: Extract() clears the owner of every free slot.
+// A new or moved point is marked dirty where it is now, so its owner is found.
 void VoroOptimizer::UpdateTargets(const std::vector<int> &dirty, const std::vector<Vec2> &slots)
 {
     if (slots.size() > mTargets.size())
         mTargets.resize(slots.size(), Vec2{-1.0f, -1.0f});
-    for (int s : dirty)
+    Box moved;
+    for (int s : dirty) {
         mTargets[s] = slots[s];
+        if (slots[s].x >= 0.0f)
+            moved = moved.Union(Box::Around(slots[s], 0.0f));
+    }
+    mDirty.Add(moved);
 }
 
 void VoroOptimizer::SetOccupancy(const std::vector<uint64_t> &masks, int tilesX, int tilesY, float voxelSize)
@@ -256,37 +263,35 @@ void VoroOptimizer::SetOccupancy(const std::vector<uint64_t> &masks, int tilesX,
     mInvVoxel   = 1.0f / voxelSize;
     mCellsValid = false;
     mTileClass.resize(size_t(tilesX) * tilesY);
-    UpdateTileClass(0, 0, tilesX, tilesY);
+    UpdateTileClass(CellRect{0, 0, tilesX, tilesY});
 }
 
-void VoroOptimizer::UpdateOccupancy(const std::vector<uint64_t> &masks, int tx0, int ty0, int tx1, int ty1)
+void VoroOptimizer::UpdateOccupancy(const std::vector<uint64_t> &masks, const CellRect &tiles)
 {
-    tx0 = std::max(tx0, 0), ty0 = std::max(ty0, 0);
-    tx1 = std::min(tx1, mTilesX), ty1 = std::min(ty1, mTilesY);
-    for (int ty = ty0; ty < ty1; ++ty)
-        for (int tx = tx0; tx < tx1; ++tx)
+    const CellRect t = tiles.Clamped(mTilesX, mTilesY);
+    for (int ty = t.y0; ty < t.y1; ++ty)
+        for (int tx = t.x0; tx < t.x1; ++tx)
             mOccupancy[size_t(ty) * mTilesX + tx] = masks[size_t(ty) * mTilesX + tx];
-    UpdateTileClass(tx0, ty0, tx1, ty1);
-    float tile = 8.0f * mVoxelSize;
-    MarkDirty(tx0 * tile, ty0 * tile, tx1 * tile, ty1 * tile);
+    UpdateTileClass(t);
+    mDirty.Add(t.ToBox(8.0f * mVoxelSize));
 }
 
-void VoroOptimizer::UpdateTileClass(int tx0, int ty0, int tx1, int ty1)
+void VoroOptimizer::UpdateTileClass(const CellRect &tiles)
 {
-    for (int ty = ty0; ty < ty1; ++ty)
-        for (int tx = tx0; tx < tx1; ++tx) {
+    for (int ty = tiles.y0; ty < tiles.y1; ++ty)
+        for (int tx = tiles.x0; tx < tiles.x1; ++tx) {
             uint64_t w = mOccupancy[size_t(ty) * mTilesX + tx];
             mTileClass[size_t(ty) * mTilesX + tx] = w == 0 ? 0 : w == ~uint64_t(0) ? 1 : 2;
         }
 }
 
 // Deep if every canvas tile overlapping the square of half-width
-// kBandSpacings * spacing around g has the same uniform label (tiles outside
+// reach::kBand * spacing around g has the same uniform label (tiles outside
 // the domain count as outside). Whole tiles make the window slightly larger,
 // which only errs towards the band.
 int VoroOptimizer::Classify(Vec2 g) const
 {
-    float d   = kBandSpacings * mSpacing;
+    float d   = reach::kBand * mSpacing;
     int   tx0 = int(std::floor((g.x - d) * mInvVoxel)) >> 3, tx1 = int(std::floor((g.x + d) * mInvVoxel)) >> 3;
     int   ty0 = int(std::floor((g.y - d) * mInvVoxel)) >> 3, ty1 = int(std::floor((g.y + d) * mInvVoxel)) >> 3;
     int   cls = -1;
@@ -327,34 +332,21 @@ void VoroOptimizer::SetGenerators(const Vec2 *slots, int slotsW, int slotsH, flo
     BeginSchedule(mParams.iterations);
 }
 
-void VoroOptimizer::UpdateGenerators(const Vec2 *slots, int cx0, int cy0, int cx1, int cy1)
+void VoroOptimizer::UpdateGenerators(const Vec2 *slots, const CellRect &cells)
 {
-    cx0 = std::max(cx0, 0), cy0 = std::max(cy0, 0);
-    cx1 = std::min(cx1, mSlotsW), cy1 = std::min(cy1, mSlotsH);
-    for (int cy = cy0; cy < cy1; ++cy)
-        for (int cx = cx0; cx < cx1; ++cx)
+    const CellRect c = cells.Clamped(mSlotsW, mSlotsH);
+    for (int cy = c.y0; cy < c.y1; ++cy)
+        for (int cx = c.x0; cx < c.x1; ++cx)
             mGen[size_t(cy) * mSlotsW + cx] = slots[size_t(cy) * mSlotsW + cx];
-    MarkDirty(cx0 * mSlotCellSize, cy0 * mSlotCellSize, cx1 * mSlotCellSize, cy1 * mSlotCellSize);
-}
-
-void VoroOptimizer::MarkDirty(float x0, float y0, float x1, float y1)
-{
-    if (!mDirty) {
-        mDirtyBox[0] = x0, mDirtyBox[1] = y0, mDirtyBox[2] = x1, mDirtyBox[3] = y1;
-        mDirty       = true;
-        return;
-    }
-    mDirtyBox[0] = std::min(mDirtyBox[0], x0), mDirtyBox[1] = std::min(mDirtyBox[1], y0);
-    mDirtyBox[2] = std::max(mDirtyBox[2], x1), mDirtyBox[3] = std::max(mDirtyBox[3], y1);
+    mDirty.Add(c.ToBox(mSlotCellSize));
 }
 
 // ---------------------------------------------------------------------------
 // Optimisation
 // ---------------------------------------------------------------------------
-void VoroOptimizer::BeginSchedule(int iterations, int cx0, int cy0, int cx1, int cy1)
+void VoroOptimizer::BeginSchedule(int iterations, const CellRect &cells)
 {
-    cx0 = std::max(cx0, 0), cy0 = std::max(cy0, 0);
-    cx1 = std::min(cx1, mSlotsW), cy1 = std::min(cy1, mSlotsH);
+    const CellRect active = cells.Clamped(mSlotsW, mSlotsH);
 
     mLr = mParams.lrPerSpacing * mSpacing;
     for (int k = 0; k < 4; ++k)
@@ -368,8 +360,7 @@ void VoroOptimizer::BeginSchedule(int iterations, int cx0, int cy0, int cx1, int
     for (int i = 0; i < n; ++i) {
         if (mGen[i].x < 0.0f)
             continue;
-        int sx = i % mSlotsW, sy = i / mSlotsW;
-        if (sx >= cx0 && sx < cx1 && sy >= cy0 && sy < cy1) {
+        if (active.Contains(i % mSlotsW, i / mSlotsW)) {
             mActiveLocal[i] = (int)mActiveSlots.size();
             mActiveSlots.push_back(i);
             mM[i] = mV[i] = Vec2{0, 0};
@@ -379,14 +370,13 @@ void VoroOptimizer::BeginSchedule(int iterations, int cx0, int cy0, int cx1, int
     }
     mFrozenGrid.Build(frozen, mGen, kGridCellScale * mSpacing);
 
-    // Targets within two spacings of the active rectangle.
-    float margin = 2.0f * mSpacing;
-    float bx0 = cx0 * mSlotCellSize - margin, by0 = cy0 * mSlotCellSize - margin;
-    float bx1 = cx1 * mSlotCellSize + margin, by1 = cy1 * mSlotCellSize + margin;
+    // Targets within reach of the active generators.
+    const Box activeBox = active.ToBox(mSlotCellSize);
+    const Box targetBox = activeBox.Expanded(reach::kTargets * mSpacing);
     mActiveTargets.clear();
     for (int t = 0; t < (int)mTargets.size(); ++t) {
         Vec2 p = mTargets[t];
-        if (p.x >= 0.0f && p.x >= bx0 && p.x <= bx1 && p.y >= by0 && p.y <= by1)
+        if (p.x >= 0.0f && targetBox.Contains(p))
             mActiveTargets.push_back(t);
     }
     mTargetsPerChunk = std::max(kMinTargetsPerChunk, (mActiveTargets.size() + kMaxLossChunks - 1) / kMaxLossChunks);
@@ -395,7 +385,7 @@ void VoroOptimizer::BeginSchedule(int iterations, int cx0, int cy0, int cx1, int
     mChunkLoss.assign(chunks, 0.0f);
     mChunkCount.assign(chunks, 0);
 
-    MarkDirty(cx0 * mSlotCellSize, cy0 * mSlotCellSize, cx1 * mSlotCellSize, cy1 * mSlotCellSize);
+    mDirty.Add(activeBox);
     mScheduleLength = iterations;
     mIteration      = 0;
     mLastBatchLoss  = 0.0f;
@@ -791,25 +781,21 @@ VoroMesh2D VoroOptimizer::Extract()
             mLive.push_back(i);
     mAllGrid.Build(mLive, mGen, kGridCellScale * mSpacing);
 
-    // A cell only depends on generators within twice its radius (about a
-    // spacing here), and the band test looks kBandSpacings around each
-    // generator, so re-processing everything within four spacings of the
-    // changes is conservative.
-    // The same box decides which target owners are re-assigned.
-    const float m  = 4.0f * mSpacing;
-    const float x0 = mDirtyBox[0] - m, y0 = mDirtyBox[1] - m, x1 = mDirtyBox[2] + m, y1 = mDirtyBox[3] + m;
-    auto        in = [&](float x, float y) { return mDirty && x >= x0 && x <= x1 && y >= y0 && y <= y1; };
-    const bool  allCells = !mCellsValid;
-    std::vector<int> todo;
+    // Cells and target owners within reach of anything that changed. A cell
+    // is re-processed if its slot's home cell or its (possibly drifted)
+    // generator lies in reach.
+    const DirtyRegion reached  = mDirty.Expanded(reach::kExtract * mSpacing);
+    const bool        allCells = !mCellsValid;
+    std::vector<int>  todo;
     if (allCells) {
         mCells.assign(n, Cell{});
         todo.resize(n);
         for (int i = 0; i < n; ++i)
             todo[i] = i;
-    } else if (mDirty) {
+    } else if (!reached.Empty()) {
         for (int i = 0; i < n; ++i) {
-            float ox = (i % mSlotsW + 0.5f) * mSlotCellSize, oy = (i / mSlotsW + 0.5f) * mSlotCellSize;
-            if (in(ox, oy) || (mGen[i].x >= 0.0f && in(mGen[i].x, mGen[i].y)))
+            Vec2 home{(i % mSlotsW + 0.5f) * mSlotCellSize, (i / mSlotsW + 0.5f) * mSlotCellSize};
+            if (reached.Contains(home) || (mGen[i].x >= 0.0f && reached.Contains(mGen[i])))
                 todo.push_back(i);
         }
     }
@@ -872,9 +858,8 @@ VoroMesh2D VoroOptimizer::Extract()
     mesh.promotedCells = promoted;
     auto t1            = std::chrono::steady_clock::now();
 
-    // Owners of the target points near the changes (all of them after a reset).
-    // Edits only add targets inside the changed occupancy tiles, so new slots
-    // fall in the box too.
+    // Owners of the target points near the changes (all of them after a
+    // reset). UpdateTargets() marked every new or moved point dirty.
     const bool allTargets = allCells || !mOwnersValid;
     mTargetOwner.resize(mTargets.size(), -1);
     std::vector<int> ownerTodo;
@@ -882,7 +867,7 @@ VoroMesh2D VoroOptimizer::Extract()
         Vec2 p = mTargets[t];
         if (!(p.x >= 0.0f))
             mTargetOwner[t] = -1;
-        else if (allTargets || in(p.x, p.y))
+        else if (allTargets || reached.Contains(p))
             ownerTodo.push_back(t);
     }
     RunTasks(mExec, int((ownerTodo.size() + kSlotsPerChunk - 1) / kSlotsPerChunk), [&](int c) {
@@ -892,7 +877,7 @@ VoroMesh2D VoroOptimizer::Extract()
     });
     mCellsValid  = true;
     mOwnersValid = true;
-    mDirty       = false;
+    mDirty.Clear();
     auto t2      = std::chrono::steady_clock::now();
 
     mesh.generators = mGen;

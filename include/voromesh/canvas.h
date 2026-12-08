@@ -23,6 +23,7 @@
 // Edits report the target slots and the occupancy tiles they changed, so only
 // those need to be copied to the optimiser.
 // ---------------------------------------------------------------------------
+#include "voromesh/region.h"
 #include "voromesh/shape2d.h"
 
 #include <cstdint>
@@ -47,7 +48,7 @@ public:
     struct Edit
     {
         std::vector<int> dirtySlots;              // target slots whose value changed
-        int tx0 = 0, ty0 = 0, tx1 = 0, ty1 = 0;   // occupancy tiles [tx0,tx1) x [ty0,ty1) rewritten
+        CellRect         tiles;                   // occupancy tiles rewritten
         int removed = 0, added = 0, flipped = 0;  // surface samples, occupancy voxels
 
         bool Changed() const { return removed + added + flipped > 0; }
