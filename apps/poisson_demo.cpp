@@ -1,10 +1,10 @@
 // ---------------------------------------------------------------------------
-// poisson_demo – interactive test of the GPU Poisson disk sampler.
+// poisson_demo – interactive test of the Poisson disk sampler.
 //
 // The domain is split into square chunks of N x N background-grid cells.
-// Clicking a chunk clears every sample inside it and refills it on the GPU,
+// Clicking a chunk clears every sample inside it and refills it,
 // with the surrounding samples held fixed as constraints. Each resample is
-// checked on the host for distance violations (shown in the title bar).
+// checked for distance violations (shown in the title bar).
 //
 // Controls
 //   Left click / drag   resample the chunk(s) under the cursor
@@ -129,7 +129,7 @@ int Run(int argc, char **argv)
     bool  showGrid   = true;
     bool  allValid   = sampler->VerifyAll();
     int   resamples  = 0;
-    float lastGpuMs  = 0.0f;
+    float lastMs  = 0.0f;
     int   lastChunkX = -1, lastChunkY = -1; // chunk last resampled by the current left drag
 
     std::vector<Flash>        flashes;
@@ -140,8 +140,8 @@ int Run(int argc, char **argv)
     auto resampleChunk = [&](int chunkX, int chunkY) {
         int cx0 = chunkX * chunkCells, cy0 = chunkY * chunkCells;
         int cx1 = cx0 + chunkCells, cy1 = cy0 + chunkCells;
-        lastGpuMs = sampler->Resample(cx0, cy0, cx1, cy1);
-        allValid  = allValid && sampler->Verify(cx0, cy0, cx1, cy1);
+        lastMs = sampler->Resample({cx0, cy0, cx1, cy1});
+        allValid  = allValid && sampler->Verify({cx0, cy0, cx1, cy1});
         ++resamples;
         pointsDirty = true;
         flashes.push_back({cx0, cy0, cx1, cy1, 0.0f});
@@ -177,7 +177,7 @@ int Run(int argc, char **argv)
                         sampler->GridW() * sampler->GridH(), allValid ? "PASS" : "FAIL");
         }
         if (input.resampleAll) {
-            lastGpuMs = sampler->ResampleAll();
+            lastMs = sampler->ResampleAll();
             allValid  = sampler->VerifyAll();
             ++resamples;
             pointsDirty = true;
@@ -309,9 +309,9 @@ int Run(int argc, char **argv)
             titleTimer = 0.0f;
             char title[256];
             std::snprintf(title, sizeof(title),
-                          "Poisson disk | %zu samples | r=%.2f | chunk %dx%d cells | last resample %.3f ms GPU | "
+                          "Poisson disk | %zu samples | r=%.2f | chunk %dx%d cells | last resample %.3f ms | "
                           "%d resamples | %s | %.0f fps",
-                          points.size() / 2, radius, chunkCells, chunkCells, lastGpuMs, resamples,
+                          points.size() / 2, radius, chunkCells, chunkCells, lastMs, resamples,
                           allValid ? "valid" : "CONFLICT DETECTED", fps);
             glfwSetWindowTitle(window, title);
         }

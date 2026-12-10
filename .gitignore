@@ -25,11 +25,6 @@ cmake_install.cmake
 *.exe
 *.pdb
 
-# CUDA compilation intermediates
-*.cubin
-*.fatbin
-*.ptx
-
 # VS Code local config (keep shared settings.json but ignore personal overrides)
 .vscode/launch.json
 

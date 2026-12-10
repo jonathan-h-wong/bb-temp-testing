@@ -2,21 +2,12 @@
 # Dependencies
 # ---------------------------------------------------------------------------
 find_package(Jolt CONFIG REQUIRED)
-find_package(CUDAToolkit REQUIRED)
 
 # ---------------------------------------------------------------------------
-# Source files
+# proto – simulation stub
 # ---------------------------------------------------------------------------
-set(PROTO_SOURCES
-    proto/sim.cpp
-    proto/kernels.cu
-)
+add_library(proto proto/sim.cpp)
 
-add_library(proto ${PROTO_SOURCES})
-
-# ---------------------------------------------------------------------------
-# Include directories
-# ---------------------------------------------------------------------------
 target_include_directories(proto
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include>
@@ -25,42 +16,12 @@ target_include_directories(proto
         ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-# ---------------------------------------------------------------------------
-# Linked libraries
-# ---------------------------------------------------------------------------
-target_link_libraries(proto
-    PUBLIC
-        Jolt::Jolt
-        CUDA::cudart
-)
+target_link_libraries(proto PUBLIC Jolt::Jolt)
 
-# ---------------------------------------------------------------------------
-# CUDA settings
-# ---------------------------------------------------------------------------
-set_target_properties(proto PROPERTIES
-    CUDA_SEPARABLE_COMPILATION OFF
-    CUDA_ARCHITECTURES native          # auto-detect local GPU at configure time
-    CUDA_STANDARD 17
-    CUDA_STANDARD_REQUIRED ON
-)
-
-# ---------------------------------------------------------------------------
-# Compiler warnings
-# ---------------------------------------------------------------------------
 if(MSVC)
-    target_compile_options(proto PRIVATE
-        $<$<COMPILE_LANGUAGE:CXX>:/W3>
-        $<$<COMPILE_LANGUAGE:CXX>:/MP>
-        $<$<COMPILE_LANGUAGE:CXX>:/diagnostics:caret>
-        $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>
-        $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/Zc:preprocessor>
-        $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/diagnostics:caret>
-    )
+    target_compile_options(proto PRIVATE /W3 /MP /diagnostics:caret)
 else()
-    target_compile_options(proto PRIVATE
-        -Wall -Wextra -Wpedantic
-        $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>
-    )
+    target_compile_options(proto PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -91,9 +52,9 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# poisson – GPU Poisson disk sampling (grid-based parallel dart throwing)
+# poisson – Poisson disk sampling (grid-based dart throwing, resample by region)
 # ---------------------------------------------------------------------------
-add_library(poisson poisson/poisson_disk.cu)
+add_library(poisson poisson/poisson_disk.cpp)
 
 target_include_directories(poisson
     PUBLIC
@@ -101,27 +62,22 @@ target_include_directories(poisson
         $<INSTALL_INTERFACE:include>
 )
 
-target_link_libraries(poisson PUBLIC CUDA::cudart)
-
-set_target_properties(poisson PROPERTIES
-    CUDA_ARCHITECTURES native
-    CUDA_STANDARD 17
-    CUDA_STANDARD_REQUIRED ON
-)
-
 if(MSVC)
-    target_compile_options(poisson PRIVATE
-        $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/Zc:preprocessor>
-    )
+    target_compile_options(poisson PRIVATE /W3)
 endif()
 
 # ---------------------------------------------------------------------------
-# voromesh – 2D VoroMesh: canvas (CPU) + CUDA optimiser
+# voromesh – 2D VoroMesh: canvas + optimiser/extraction (CPU, optional
+# parallelism through voromesh::Executor)
 # ---------------------------------------------------------------------------
 add_library(voromesh
     voromesh/shape2d.cpp
     voromesh/canvas.cpp
-    voromesh/voro_optimizer.cu
+    voromesh/uniform_grid.cpp
+    voromesh/voro_optimizer_inputs.cpp
+    voromesh/voro_optimizer_schedule.cpp
+    voromesh/voro_optimizer_extract.cpp
+    voromesh/components.cpp
 )
 
 target_include_directories(voromesh
@@ -130,21 +86,6 @@ target_include_directories(voromesh
         $<INSTALL_INTERFACE:include>
 )
 
-target_link_libraries(voromesh
-    PUBLIC
-        CUDA::cudart
-)
-
-set_target_properties(voromesh PROPERTIES
-    CUDA_ARCHITECTURES native
-    CUDA_STANDARD 17
-    CUDA_STANDARD_REQUIRED ON
-)
-
 if(MSVC)
-    target_compile_options(voromesh PRIVATE
-        $<$<COMPILE_LANGUAGE:CXX>:/W3>
-        $<$<COMPILE_LANGUAGE:CXX>:/MP>
-        $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/Zc:preprocessor>
-    )
+    target_compile_options(voromesh PRIVATE /W3 /MP)
 endif()

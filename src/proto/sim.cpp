@@ -5,5 +5,5 @@
 // ---------------------------------------------------------------------------
 void run_sim()
 {
-    // TODO: initialize Jolt world, step simulation, call CUDA kernels
+    // TODO: initialize Jolt world, step simulation
 }
