@@ -23,7 +23,7 @@
 //   6. Connected components: persistent IDs on the shell cells and the canvas
 //      surface points, with Created / Split / Merged / Destroyed events.
 // ---------------------------------------------------------------------------
-#include "poisson/poisson_disk_cpu.h"
+#include "poisson/poisson_disk.h"
 #include "voromesh/canvas.h"
 #include "voromesh/components.h"
 #include "voromesh/region.h"
@@ -86,7 +86,7 @@ public:
     const voromesh::VoroMesh2D       &Mesh() const { return mMesh; }
     const voromesh::ComponentTracker &Tracker() const { return mTracker; }
     voromesh::VoroOptimizer          &Optimizer() { return mOpt; }
-    const poisson::CpuSampler        &Sampler() const { return *mSampler; }
+    const poisson::Sampler           &Sampler() const { return *mSampler; }
     float                             Radius() const { return mRadius; }
     int                               LocalIterations() const { return mLocalIterations; }
     void                              SetLocalIterations(int n) { mLocalIterations = n; }
@@ -109,7 +109,7 @@ private:
     voromesh::Canvas                     mCanvas;
     voromesh::VoroOptimizer              mOpt;
     voromesh::ComponentTracker           mTracker;
-    std::unique_ptr<poisson::CpuSampler> mSampler;
+    std::unique_ptr<poisson::Sampler>    mSampler;
     voromesh::VoroMesh2D                 mMesh;
 };
 

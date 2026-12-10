@@ -11,7 +11,7 @@ add_executable(sphere_complex_demo sphere_complex_demo.cpp)
 
 target_link_libraries(sphere_complex_demo PRIVATE viz)
 
-# Interactive GPU Poisson disk sampling: click chunks to clear + resample them
+# Interactive Poisson disk sampling: click chunks to clear + resample them
 find_package(glfw3 CONFIG REQUIRED)
 find_package(OpenGL REQUIRED)
 
@@ -30,7 +30,7 @@ add_library(voromesh_editor
 
 target_include_directories(voromesh_editor PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
-target_link_libraries(voromesh_editor PUBLIC voromesh poisson_cpu)
+target_link_libraries(voromesh_editor PUBLIC voromesh poisson)
 
 find_path(STB_INCLUDE_DIRS "stb_image_write.h")
 

@@ -1,4 +1,4 @@
-#include "poisson/poisson_disk_cpu.h"
+#include "poisson/poisson_disk.h"
 
 #include <algorithm>
 #include <chrono>
@@ -8,7 +8,7 @@ namespace poisson {
 
 namespace {
 
-// Same stateless PCG-style hash as the GPU sampler.
+// Stateless PCG-style hash, so a sample depends only on (cell, round, seed).
 unsigned PcgHash(unsigned v)
 {
     unsigned state = v * 747796405u + 2891336453u;
@@ -24,7 +24,7 @@ float Rand01(unsigned cell, unsigned round, unsigned seed, unsigned stream)
 
 } // namespace
 
-CpuSampler::CpuSampler(float width, float height, float radius, int trials, unsigned seed)
+Sampler::Sampler(float width, float height, float radius, int trials, unsigned seed)
     : mWidth(width), mHeight(height), mRadius(radius), mCellSize(radius / std::sqrt(2.0f)), mTrials(trials),
       mSeed(seed)
 {
@@ -34,7 +34,7 @@ CpuSampler::CpuSampler(float width, float height, float radius, int trials, unsi
     ResampleAll();
 }
 
-float CpuSampler::Resample(const grid::CellRect &cells)
+float Sampler::Resample(const grid::CellRect &cells)
 {
     auto                 t0 = std::chrono::steady_clock::now();
     const grid::CellRect c  = cells.Clamped(mGridW, mGridH);
@@ -85,7 +85,7 @@ float CpuSampler::Resample(const grid::CellRect &cells)
     return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
-bool CpuSampler::Verify(const grid::CellRect &cells) const
+bool Sampler::Verify(const grid::CellRect &cells) const
 {
     float r2 = mRadius * mRadius;
     int vx0 = std::max(cells.x0 - 2, 0), vx1 = std::min(cells.x1 + 2, mGridW);

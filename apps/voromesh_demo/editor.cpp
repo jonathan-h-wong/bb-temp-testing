@@ -37,7 +37,7 @@ float Editor::Reseed(unsigned seed)
 {
     mOpt.SetTargets(mCanvas.Points());
     mOpt.SetOccupancy(mCanvas.InsideMasks(), mCanvas.TilesX(), mCanvas.TilesY(), mCanvas.VoxelSize());
-    mSampler = std::make_unique<poisson::CpuSampler>(kDomain, kDomain, mRadius, 30, seed);
+    mSampler = std::make_unique<poisson::Sampler>(kDomain, kDomain, mRadius, 30, seed);
     mOpt.SetGenerators(Generators(), mSampler->GridW(), mSampler->GridH(), mSampler->CellSize());
     float ms = mOpt.Optimize();
     mMesh    = mOpt.Extract();

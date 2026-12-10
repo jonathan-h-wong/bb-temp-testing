@@ -23,7 +23,7 @@
 #include "voromesh_demo/editor.h"
 #include "voromesh_demo/script.h"
 
-#include "poisson/poisson_disk_cpu.h"
+#include "poisson/poisson_disk.h"
 #include "voromesh/canvas.h"
 #include "voromesh/jolt_executor.h"
 #include "voromesh/region.h"
@@ -220,7 +220,7 @@ void TestBatchedEdits()
     const float D = 1024, r = 24;
     Canvas      canvas(D, D, 1.0f);
     canvas.RasterizeShape(MakeHeart(512, 512, 0.8f * D, 4096));
-    poisson::CpuSampler sampler(D, D, r, 30, 1);
+    poisson::Sampler sampler(D, D, r, 30, 1);
     auto generators = [&] { return reinterpret_cast<const Vec2 *>(sampler.Cells().data()); };
     VoroOptimizer opt(D, D, r);
     opt.SetTargets(canvas.Points());
