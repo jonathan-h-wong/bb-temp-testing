@@ -10,7 +10,7 @@
 //     vertex the next boundary edge belongs to the same cell or to the inside
 //     neighbour across the shared edge), so every loop's cells end up in one
 //     group. Union-find over these edges runs in parallel chunks; links always
-//     point to the smaller slot, so roots are deterministic.
+//     point to the smaller cell index, so roots are deterministic.
 //   * Holes: a hole connects to its outer boundary only through the interior,
 //     so a group of hole loops alone (negative signed area) is attached to the
 //     smallest outer loop that contains it. A connected region has exactly one
@@ -18,7 +18,7 @@
 //   * Mass properties: area, centre of mass and polar inertia from the
 //     boundary edges (Green's theorem), per unit density.
 //
-// Identity. Labels persist on generator slots between updates:
+// Identity. Labels persist on cell indices between updates:
 //   1. Shell cells keep the label they had if they were shell cells before.
 //      A cell that just became a shell cell (newly exposed or added material)
 //      takes the label of the previous component whose region contains its
@@ -31,9 +31,12 @@
 //        several old labels, one component Merged: the largest old one survives
 //        old label in no component         Destroyed
 //      A merge and a split in the same update produce both events.
-// Target points take the label of their owner cell (VoroMesh2D::targetOwner);
+// Surface points take the label of their owner cell (VoroMesh2D::pointOwner);
 // an owner that is not a shell cell is located by region instead, and points
 // with no owner stay unlabelled (-1).
+//
+// Update() runs these as stages: LinkShellCells, GroupShellCells,
+// AttachHoles, FormComponents, OldLabels, AssignIds, Commit, LabelPoints.
 // ---------------------------------------------------------------------------
 #include "voromesh/parallel.h"
 #include "voromesh/voro_optimizer.h"
@@ -110,17 +113,17 @@ public:
     void Clear();
 
     /// Recomputes components for `mesh`, carrying IDs over from the previous
-    /// update. `targets` are the target slots `mesh.targetOwner` refers to.
-    /// Returns the CPU time in ms.
-    float Update(const VoroMesh2D &mesh, const std::vector<Vec2> &targets);
+    /// update. `points` are the surface points (by point ID) that
+    /// `mesh.pointOwner` refers to. Returns the CPU time in ms.
+    float Update(const VoroMesh2D &mesh, const std::vector<Vec2> &points);
 
     const std::vector<ComponentEvent> &Events() const { return mEvents; }
     const std::vector<Component>      &Components() const { return mComponents; } // sorted by ID
     const Component                   *Find(int id) const;
-    /// Per generator slot: component ID of shell cells, -1 for every other cell.
+    /// Per cell index: component ID of shell cells, -1 for every other cell.
     const std::vector<int> &CellLabels() const { return mCellLabel; }
-    /// Per target slot: component ID, -1 for free slots and unlabelled points.
-    const std::vector<int> &TargetLabels() const { return mTargetLabel; }
+    /// Per point ID: component ID, -1 for free IDs and unlabelled points.
+    const std::vector<int> &PointLabels() const { return mPointLabel; }
     /// The component whose region contains p, or -1.
     int Locate(Vec2 p) const { return Locate(mRegions, p); }
 
@@ -128,7 +131,7 @@ public:
     int   InheritedCells() const { return mInheritedCells; } // new shell cells labelled by region
     int   AttachedHoles() const { return mAttachedHoles; }
     int   UnattachedHoles() const { return mUnattachedHoles; } // hole groups with no outer loop (should stay 0)
-    int   OrphanTargets() const { return mOrphanTargets; }
+    int   OrphanPoints() const { return mOrphanPoints; }
     float UnionFindMs() const { return mUnionFindMs; }
 
 private:
@@ -140,23 +143,37 @@ private:
         std::vector<std::array<Vec2, 2>> edges;
     };
 
+    // The shell cells of this update, grouped into components (components.cpp).
+    struct Partition;
+
     static int Locate(const std::vector<Region> &regions, Vec2 p);
     int        Find(int x);
     void       Union(int a, int b);
 
+    // The stages of Update(), in order.
+    std::vector<int>              LinkShellCells(const VoroMesh2D &mesh);
+    static void                   GroupShellCells(const VoroMesh2D &mesh, const std::vector<int> &shell, Partition &p);
+    void                          AttachHoles(const VoroMesh2D &mesh, Partition &p);
+    static void                   FormComponents(Partition &p);
+    std::vector<std::vector<int>> OldLabels(const VoroMesh2D &mesh, const std::vector<int> &shell, const Partition &p);
+    std::vector<int>              AssignIds(std::vector<std::vector<int>> &compOld, const Partition &p);
+    void Commit(const VoroMesh2D &mesh, const std::vector<int> &shell, const Partition &p, const std::vector<int> &newId);
+    void LabelPoints(const VoroMesh2D &mesh, const std::vector<Vec2> &points);
+
     Executor *mExec = nullptr;
     int       mNextId = 0;
 
-    std::vector<int>            mCellLabel, mTargetLabel;
+    std::vector<int>            mCellLabel;  // per cell index
+    std::vector<int>            mPointLabel; // per point ID
     std::vector<Component>      mComponents;
     std::vector<Region>         mRegions;
     std::vector<ComponentEvent> mEvents;
 
-    std::unique_ptr<std::atomic<int>[]> mParent; // union-find over generator slots
+    std::unique_ptr<std::atomic<int>[]> mParent; // union-find over cell indices
     int                                 mParentSize = 0;
     std::vector<int>                    mRoot;
 
-    int   mInheritedCells = 0, mAttachedHoles = 0, mUnattachedHoles = 0, mOrphanTargets = 0;
+    int   mInheritedCells = 0, mAttachedHoles = 0, mUnattachedHoles = 0, mOrphanPoints = 0;
     float mUnionFindMs = 0.0f;
 };
 

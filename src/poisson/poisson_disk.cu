@@ -138,10 +138,11 @@ Sampler::~Sampler()
     cudaEventDestroy(static_cast<cudaEvent_t>(mStop));
 }
 
-float Sampler::Resample(int cx0, int cy0, int cx1, int cy1)
+float Sampler::Resample(const grid::CellRect &cells)
 {
-    Region rg{std::max(cx0, 0), std::max(cy0, 0), std::min(cx1, mGridW), std::min(cy1, mGridH)};
-    if (rg.x0 >= rg.x1 || rg.y0 >= rg.y1) return 0.0f;
+    const grid::CellRect c = cells.Clamped(mGridW, mGridH);
+    if (c.Empty()) return 0.0f;
+    Region rg{c.x0, c.y0, c.x1, c.y1};
     int rw = rg.x1 - rg.x0, rh = rg.y1 - rg.y0;
 
     Params p{mWidth, mHeight, mRadius, mCellSize, mGridW, mGridH, mSeed};
@@ -176,11 +177,11 @@ float Sampler::Resample(int cx0, int cy0, int cx1, int cy1)
     return ms;
 }
 
-bool Sampler::Verify(int cx0, int cy0, int cx1, int cy1) const
+bool Sampler::Verify(const grid::CellRect &cells) const
 {
     float r2 = mRadius * mRadius;
-    int vx0 = std::max(cx0 - 2, 0), vx1 = std::min(cx1 + 2, mGridW);
-    int vy0 = std::max(cy0 - 2, 0), vy1 = std::min(cy1 + 2, mGridH);
+    int vx0 = std::max(cells.x0 - 2, 0), vx1 = std::min(cells.x1 + 2, mGridW);
+    int vy0 = std::max(cells.y0 - 2, 0), vy1 = std::min(cells.y1 + 2, mGridH);
     for (int cy = vy0; cy < vy1; ++cy) {
         for (int cx = vx0; cx < vx1; ++cx) {
             Sample a = mCells[cy * mGridW + cx];

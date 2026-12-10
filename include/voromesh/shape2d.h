@@ -7,11 +7,14 @@
 
 namespace voromesh {
 
-/// Same layout as poisson::Sample, so Poisson cells can be used as generator slots.
+/// Same layout as poisson::Sample, so the Poisson cells can be used directly
+/// as the generators (by cell index).
 struct Vec2
 {
     float x, y;
 };
+
+inline float Dot(Vec2 a, Vec2 b) { return a.x * b.x + a.y * b.y; }
 
 /// Closed polygon (last vertex is not repeated) tracing the classic parametric
 /// heart x = 16 sin^3 t, y = 13 cos t - 5 cos 2t - 2 cos 3t - cos 4t.

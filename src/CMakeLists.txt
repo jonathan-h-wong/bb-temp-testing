@@ -137,7 +137,10 @@ endif()
 add_library(voromesh
     voromesh/shape2d.cpp
     voromesh/canvas.cpp
-    voromesh/voro_optimizer.cpp
+    voromesh/uniform_grid.cpp
+    voromesh/voro_optimizer_inputs.cpp
+    voromesh/voro_optimizer_schedule.cpp
+    voromesh/voro_optimizer_extract.cpp
     voromesh/components.cpp
 )
 

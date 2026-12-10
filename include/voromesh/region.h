@@ -1,47 +1,22 @@
 #pragma once
 
 // ---------------------------------------------------------------------------
-// region.h – where a local edit happens, and how far each stage reaches.
+// region.h – where a local edit happens.
 //
-// A brush stamp changes the canvas inside a disc. Each later stage has to
-// look a little farther than the stage before it, because what it computes
-// depends on its neighbours:
-//
-//   disc          the canvas edit: surface points and occupancy voxels
-//   + kResample   generators re-darted and re-optimised (Poisson cells)
-//   + kTargets    surface points that pull on those generators (the loss)
-//   + kExtract    cells re-clipped and surface-point owners re-assigned
-//
-// The reaches are in generator spacings (the Poisson radius), since every
-// one of them exists because of how far a Voronoi cell's neighbours can be.
+// A brush stamp changes the canvas inside a disc, and each later stage looks
+// a little farther than the one before (see reach:: in tuning.h).
 // EditRegion is one stamp's footprint as each stage sees it. DirtyRegion is
 // the set of boxes that changed since the last extraction.
 // ---------------------------------------------------------------------------
+#include "grid/cell_rect.h"
 #include "voromesh/shape2d.h"
+#include "voromesh/tuning.h"
 
 #include <algorithm>
 #include <cmath>
 #include <vector>
 
 namespace voromesh {
-
-/// Reach of each stage beyond the change it follows, in generator spacings.
-namespace reach {
-
-/// Generators re-darted and optimised beyond the brush disc.
-inline constexpr float kResample = 2.0f;
-/// Surface points beyond the optimised generators that still enter the loss:
-/// a target's nearest generators can sit about this far away.
-inline constexpr float kTargets = 2.0f;
-/// Half-width of the canvas window that decides whether a cell is deep (all
-/// inside or all outside, no polygon) or in the surface band (clipped).
-inline constexpr float kBand = 2.0f;
-/// Cells re-clipped (and surface points re-owned) beyond a change. A cell only
-/// depends on generators within about one spacing, plus the kBand window of
-/// the deep/band test, so four spacings is conservative.
-inline constexpr float kExtract = 4.0f;
-
-} // namespace reach
 
 /// Closed axis-aligned box [x0, x1] x [y0, y1] in world units.
 struct Box
@@ -65,51 +40,39 @@ struct Box
     }
 };
 
-/// Half-open rectangle [x0, x1) x [y0, y1) of grid cells: Poisson cells (one
-/// generator slot each) or canvas occupancy tiles.
-struct CellRect
+/// Half-open rectangle of grid cells: Poisson cells (whose row-major index is
+/// the cell index) or canvas occupancy tiles. Shared with the Poisson samplers.
+using CellRect = grid::CellRect;
+
+/// The cells of a w x h grid with square cells of `cellSize` that overlap `b`.
+inline CellRect CellsCovering(const Box &b, float cellSize, int w, int h)
 {
-    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    return CellRect{int(std::floor(b.x0 / cellSize)), int(std::floor(b.y0 / cellSize)),
+                    int(std::ceil(b.x1 / cellSize)), int(std::ceil(b.y1 / cellSize))}
+        .Clamped(w, h);
+}
 
-    /// The cells of a w x h grid with cells of `cellSize` that overlap `b`.
-    static CellRect Covering(const Box &b, float cellSize, int w, int h)
-    {
-        return CellRect{int(std::floor(b.x0 / cellSize)), int(std::floor(b.y0 / cellSize)),
-                        int(std::ceil(b.x1 / cellSize)), int(std::ceil(b.y1 / cellSize))}
-            .Clamped(w, h);
-    }
-
-    bool     Empty() const { return x0 >= x1 || y0 >= y1; }
-    int      Count() const { return Empty() ? 0 : (x1 - x0) * (y1 - y0); }
-    bool     Contains(int x, int y) const { return x >= x0 && x < x1 && y >= y0 && y < y1; }
-    CellRect Clamped(int w, int h) const
-    {
-        return {std::max(x0, 0), std::max(y0, 0), std::min(x1, w), std::min(y1, h)};
-    }
-    /// The world box these cells cover.
-    Box ToBox(float cellSize) const
-    {
-        return {x0 * cellSize, y0 * cellSize, x1 * cellSize, y1 * cellSize};
-    }
-};
+/// The world box that cells of `cellSize` cover.
+inline Box CellsBox(const CellRect &r, float cellSize)
+{
+    return {r.x0 * cellSize, r.y0 * cellSize, r.x1 * cellSize, r.y1 * cellSize};
+}
 
 /// One brush stamp's footprint, as each stage sees it.
 struct EditRegion
 {
     Box      disc;  // bounding box of the stamped disc (the canvas edit)
     CellRect tiles; // canvas occupancy tiles the stamp rewrote
-    CellRect cells; // Poisson cells re-darted = generator slots optimised
+    CellRect cells; // Poisson cells re-darted, whose generators are optimised
 };
 
 /// The parts of the domain that changed since the last extraction, as a small
 /// set of boxes. Overlapping boxes are merged, so edits far apart stay
-/// separate and the region between them is not re-processed.
+/// separate and the region between them is not re-processed. Above
+/// tuning::kMaxDirtyBoxes boxes, everything collapses into one bounding box.
 class DirtyRegion
 {
 public:
-    /// Above this many boxes, everything collapses into one bounding box.
-    static constexpr size_t kMaxBoxes = 16;
-
     void Add(Box b)
     {
         if (b.Empty())
@@ -127,7 +90,7 @@ public:
                 }
         }
         mBoxes.push_back(b);
-        if (mBoxes.size() > kMaxBoxes) {
+        if (mBoxes.size() > tuning::kMaxDirtyBoxes) {
             Box all;
             for (const Box &k : mBoxes)
                 all = all.Union(k);

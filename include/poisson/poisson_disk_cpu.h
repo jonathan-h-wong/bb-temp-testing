@@ -21,15 +21,18 @@ class CpuSampler
 public:
     CpuSampler(float width, float height, float radius, int trials = 30, unsigned seed = 1);
 
-    /// Clears cells [cx0,cx1) x [cy0,cy1) (clamped to the grid) and refills
-    /// them with `trials` rounds of darts. Returns CPU time in ms.
-    float Resample(int cx0, int cy0, int cx1, int cy1);
-    float ResampleAll() { return Resample(0, 0, mGridW, mGridH); }
+    /// Clears the cells in `cells` (clamped to the grid) and refills them
+    /// with `trials` rounds of darts. Returns CPU time in ms.
+    float Resample(const grid::CellRect &cells);
+    float ResampleAll() { return Resample(All()); }
 
-    /// No two samples touching the cell region (plus the 2-cell conflict
-    /// radius) are closer than `radius`.
-    bool Verify(int cx0, int cy0, int cx1, int cy1) const;
-    bool VerifyAll() const { return Verify(0, 0, mGridW, mGridH); }
+    /// No two samples touching `cells` (plus the 2-cell conflict radius) are
+    /// closer than `radius`.
+    bool Verify(const grid::CellRect &cells) const;
+    bool VerifyAll() const { return Verify(All()); }
+
+    /// Every cell of the grid.
+    grid::CellRect All() const { return {0, 0, mGridW, mGridH}; }
 
     /// Row-major, GridW() * GridH() entries.
     const std::vector<Sample> &Cells() const { return mCells; }

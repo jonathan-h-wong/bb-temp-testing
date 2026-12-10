@@ -12,8 +12,6 @@ namespace voromesh {
 
 namespace {
 
-constexpr int kCellsPerChunk = 64; // shell cells per union-find task
-
 // Green's theorem over directed boundary edges: the integrals of 1, x, y, x^2
 // and y^2 over the region the edges bound (holes subtract themselves).
 struct Moments
@@ -122,11 +120,43 @@ Kinematics MergeKinematics(const MassProps *parts, const Kinematics *kin, int co
 // ---------------------------------------------------------------------------
 // Tracker
 // ---------------------------------------------------------------------------
+
+// Shell cells grouped two ways: groups are the union-find sets (one per
+// connected set of shell cells), components are outer groups with the hole
+// groups attached to them.
+struct ComponentTracker::Partition
+{
+    const std::vector<int> *root = nullptr; // per cell index: union-find root
+
+    // Groups, ordered by root.
+    std::vector<int>              groupOfRoot, groupRoot;
+    int                           G = 0;
+    std::vector<Moments>          groupMom;
+    std::vector<int>              groupLoops;
+    std::vector<int>              outerLoop; // per group: its largest positive loop, or -1 (holes only)
+    std::vector<int>              parentGroup; // per group: itself, or the group whose hole it is
+
+    // Boundary loops (only when the mesh is watertight).
+    int                           L = 0;
+    std::vector<Moments>          loopMom;
+    std::vector<int>              loopGroup;
+    std::vector<std::vector<int>> loopEdges;
+
+    // Components.
+    int                    K = 0;
+    std::vector<int>       compOfGroup;
+    std::vector<MassProps> compProps;
+    std::vector<int>       compLoops;
+
+    int GroupOf(int cell) const { return groupOfRoot[(*root)[cell]]; }
+    int CompOf(int cell) const { return compOfGroup[GroupOf(cell)]; }
+};
+
 void ComponentTracker::Clear()
 {
     mNextId = 0;
     mCellLabel.clear();
-    mTargetLabel.clear();
+    mPointLabel.clear();
     mComponents.clear();
     mRegions.clear();
     mEvents.clear();
@@ -150,9 +180,9 @@ int ComponentTracker::Locate(const std::vector<Region> &regions, Vec2 p)
     return -1;
 }
 
-// Lock-free union-find. Parents only ever point to smaller slots, so a root is
-// the smallest slot of its set whatever order the unions ran in. Find halves
-// paths with a CAS that only shortcuts to an ancestor.
+// Lock-free union-find. Parents only ever point to smaller cell indices, so a
+// root is the smallest index of its set whatever order the unions ran in.
+// Find halves paths with a CAS that only shortcuts to an ancestor.
 int ComponentTracker::Find(int x)
 {
     for (;;) {
@@ -181,12 +211,12 @@ void ComponentTracker::Union(int a, int b)
     }
 }
 
-float ComponentTracker::Update(const VoroMesh2D &mesh, const std::vector<Vec2> &targets)
+float ComponentTracker::Update(const VoroMesh2D &mesh, const std::vector<Vec2> &points)
 {
     auto      t0 = std::chrono::steady_clock::now();
     const int n  = (int)mesh.generators.size();
     mEvents.clear();
-    mInheritedCells = mAttachedHoles = mUnattachedHoles = mOrphanTargets = 0;
+    mInheritedCells = mAttachedHoles = mUnattachedHoles = mOrphanPoints = 0;
     if ((int)mCellLabel.size() != n)
         mCellLabel.assign(n, -1);
     if (mParentSize != n) {
@@ -195,17 +225,38 @@ float ComponentTracker::Update(const VoroMesh2D &mesh, const std::vector<Vec2> &
     }
     mRoot.resize(n);
 
-    // ---- 1. Union-find over shell cells sharing an edge ---------------------
+    std::vector<int> shell = LinkShellCells(mesh);
+    mUnionFindMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+
+    Partition part;
+    part.root = &mRoot;
+    GroupShellCells(mesh, shell, part);
+    AttachHoles(mesh, part);
+    FormComponents(part);
+
+    std::vector<std::vector<int>> compOld = OldLabels(mesh, shell, part);
+    std::vector<int>              newId   = AssignIds(compOld, part);
+    Commit(mesh, shell, part, newId);
+    LabelPoints(mesh, points);
+    return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+// 1. Union-find over shell cells sharing an edge. Returns the shell cells in
+//    index order; mRoot holds each one's root.
+std::vector<int> ComponentTracker::LinkShellCells(const VoroMesh2D &mesh)
+{
+    const int        n = (int)mesh.generators.size();
     std::vector<int> shell;
     for (int i = 0; i < n; ++i)
         if (mesh.shell[i]) {
             shell.push_back(i);
             mParent[i].store(i, std::memory_order_relaxed);
         }
-    const int chunks = int((shell.size() + kCellsPerChunk - 1) / kCellsPerChunk);
-    auto      chunk  = [&](int c, auto &&fn) {
-        const size_t end = std::min(shell.size(), size_t(c + 1) * kCellsPerChunk);
-        for (size_t k = size_t(c) * kCellsPerChunk; k < end; ++k)
+    const size_t per    = tuning::kShellCellsPerTask;
+    const int    chunks = int((shell.size() + per - 1) / per);
+    auto         chunk  = [&](int c, auto &&fn) {
+        const size_t end = std::min(shell.size(), size_t(c + 1) * per);
+        for (size_t k = size_t(c) * per; k < end; ++k)
             fn(shell[k]);
     };
     RunTasks(mExec, chunks, [&](int c) {
@@ -218,94 +269,108 @@ float ComponentTracker::Update(const VoroMesh2D &mesh, const std::vector<Vec2> &
         });
     });
     RunTasks(mExec, chunks, [&](int c) { chunk(c, [&](int i) { mRoot[i] = Find(i); }); });
-    mUnionFindMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return shell;
+}
 
-    // ---- 2. Groups, their moments and loops ----------------------------------
-    // Shell cells are visited in slot order and a root is its set's smallest
-    // slot, so groups come out ordered by root.
-    std::vector<int> groupOfRoot(n, -1), groupRoot;
+// 2. Groups, their moments and loops. Shell cells are visited in index order
+//    and a root is its set's smallest index, so groups come out ordered by root.
+void ComponentTracker::GroupShellCells(const VoroMesh2D &mesh, const std::vector<int> &shell, Partition &p)
+{
+    const int n = (int)mesh.generators.size();
+    p.groupOfRoot.assign(n, -1);
+    p.groupRoot.clear();
     for (int i : shell)
-        if (groupOfRoot[mRoot[i]] < 0) {
-            groupOfRoot[mRoot[i]] = (int)groupRoot.size();
-            groupRoot.push_back(mRoot[i]);
+        if (p.groupOfRoot[(*p.root)[i]] < 0) {
+            p.groupOfRoot[(*p.root)[i]] = (int)p.groupRoot.size();
+            p.groupRoot.push_back((*p.root)[i]);
         }
-    const int G      = (int)groupRoot.size();
-    auto      groupOf = [&](int cell) { return groupOfRoot[mRoot[cell]]; };
+    p.G = (int)p.groupRoot.size();
 
-    const int            L = mesh.watertight ? mesh.loops : 0;
-    std::vector<Moments> groupMom(G), loopMom(L);
-    std::vector<int>     loopGroup(L, -1), groupLoops(G, 0);
-    std::vector<std::vector<int>> loopEdges(L);
+    p.L = mesh.watertight ? mesh.loops : 0;
+    p.groupMom.assign(p.G, Moments{});
+    p.loopMom.assign(p.L, Moments{});
+    p.loopGroup.assign(p.L, -1);
+    p.groupLoops.assign(p.G, 0);
+    p.loopEdges.assign(p.L, {});
     for (size_t e = 0; e < mesh.edges.size(); ++e) {
-        Vec2 p = mesh.vertices[mesh.edges[e][0]], q = mesh.vertices[mesh.edges[e][1]];
-        int  g = groupOf(mesh.edgeCell[e]);
-        groupMom[g].AddEdge(p, q);
-        if (int l = mesh.edgeLoop[e]; l >= 0 && l < L) {
-            loopMom[l].AddEdge(p, q);
-            loopGroup[l] = g;
-            loopEdges[l].push_back((int)e);
+        Vec2 a = mesh.vertices[mesh.edges[e][0]], b = mesh.vertices[mesh.edges[e][1]];
+        int  g = p.GroupOf(mesh.edgeCell[e]);
+        p.groupMom[g].AddEdge(a, b);
+        if (int l = mesh.edgeLoop[e]; l >= 0 && l < p.L) {
+            p.loopMom[l].AddEdge(a, b);
+            p.loopGroup[l] = g;
+            p.loopEdges[l].push_back((int)e);
         }
     }
-    std::vector<int> outerLoop(G, -1);
-    for (int l = 0; l < L; ++l) {
-        int g = loopGroup[l];
-        ++groupLoops[g];
-        if (loopMom[l].a > 0.0 && (outerLoop[g] < 0 || loopMom[l].a > loopMom[outerLoop[g]].a))
-            outerLoop[g] = l;
+    p.outerLoop.assign(p.G, -1);
+    for (int l = 0; l < p.L; ++l) {
+        int g = p.loopGroup[l];
+        ++p.groupLoops[g];
+        if (p.loopMom[l].a > 0.0 && (p.outerLoop[g] < 0 || p.loopMom[l].a > p.loopMom[p.outerLoop[g]].a))
+            p.outerLoop[g] = l;
     }
+}
 
-    // ---- 3. Attach hole-only groups to the smallest outer loop around them --
-    std::vector<int> parentGroup(G);
-    for (int g = 0; g < G; ++g)
-        parentGroup[g] = g;
-    if (mesh.watertight) {
-        for (int g = 0; g < G; ++g) {
-            if (outerLoop[g] >= 0)
+// 3. Attach hole-only groups to the smallest outer loop around them.
+void ComponentTracker::AttachHoles(const VoroMesh2D &mesh, Partition &p)
+{
+    p.parentGroup.resize(p.G);
+    for (int g = 0; g < p.G; ++g)
+        p.parentGroup[g] = g;
+    if (!mesh.watertight)
+        return;
+    for (int g = 0; g < p.G; ++g) {
+        if (p.outerLoop[g] >= 0)
+            continue;
+        Vec2 inner = mesh.generators[p.groupRoot[g]]; // inside the material next to the hole
+        int  best  = -1;
+        for (int h = 0; h < p.G; ++h) {
+            int l = p.outerLoop[h];
+            if (l < 0 || (best >= 0 && p.loopMom[l].a >= p.loopMom[p.outerLoop[best]].a))
                 continue;
-            Vec2 p    = mesh.generators[groupRoot[g]]; // inside the material next to the hole
-            int  best = -1;
-            for (int h = 0; h < G; ++h) {
-                int l = outerLoop[h];
-                if (l < 0 || (best >= 0 && loopMom[l].a >= loopMom[outerLoop[best]].a))
-                    continue;
-                const std::vector<int> &le = loopEdges[l];
-                if (Contains(p, (int)le.size(), [&](int k) {
-                        auto [a, b] = mesh.edges[le[k]];
-                        return std::pair(mesh.vertices[a], mesh.vertices[b]);
-                    }))
-                    best = h;
-            }
-            if (best >= 0) {
-                parentGroup[g] = best;
-                ++mAttachedHoles;
-            } else {
-                ++mUnattachedHoles;
-            }
+            const std::vector<int> &le = p.loopEdges[l];
+            if (Contains(inner, (int)le.size(), [&](int k) {
+                    auto [a, b] = mesh.edges[le[k]];
+                    return std::pair(mesh.vertices[a], mesh.vertices[b]);
+                }))
+                best = h;
+        }
+        if (best >= 0) {
+            p.parentGroup[g] = best;
+            ++mAttachedHoles;
+        } else {
+            ++mUnattachedHoles;
         }
     }
+}
 
-    // ---- 4. Components: outer groups with their holes ------------------------
-    std::vector<int> compOfGroup(G, -1);
-    int              K = 0;
-    for (int g = 0; g < G; ++g)
-        if (parentGroup[g] == g)
-            compOfGroup[g] = K++;
-    std::vector<Moments> compMom(K);
-    std::vector<int>     compLoops(K, 0);
-    for (int g = 0; g < G; ++g) {
-        compOfGroup[g] = compOfGroup[parentGroup[g]];
-        compMom[compOfGroup[g]].Add(groupMom[g]);
-        compLoops[compOfGroup[g]] += groupLoops[g];
+// 4. Components: outer groups with their holes, and their mass properties.
+void ComponentTracker::FormComponents(Partition &p)
+{
+    p.compOfGroup.assign(p.G, -1);
+    p.K = 0;
+    for (int g = 0; g < p.G; ++g)
+        if (p.parentGroup[g] == g)
+            p.compOfGroup[g] = p.K++;
+    std::vector<Moments> compMom(p.K);
+    p.compLoops.assign(p.K, 0);
+    for (int g = 0; g < p.G; ++g) {
+        p.compOfGroup[g] = p.compOfGroup[p.parentGroup[g]];
+        compMom[p.compOfGroup[g]].Add(p.groupMom[g]);
+        p.compLoops[p.compOfGroup[g]] += p.groupLoops[g];
     }
-    std::vector<MassProps> compProps(K);
-    for (int k = 0; k < K; ++k)
-        compProps[k] = compMom[k].Props();
-    auto compOf = [&](int cell) { return compOfGroup[groupOf(cell)]; };
+    p.compProps.resize(p.K);
+    for (int k = 0; k < p.K; ++k)
+        p.compProps[k] = compMom[k].Props();
+}
 
-    // ---- 5. Old labels per component -----------------------------------------
-    // A cell that was a shell cell keeps its label; one that just became a shell
-    // cell takes the old component whose region contains its generator.
-    std::vector<std::vector<int>> compOld(K);
+// 5. The old labels found in each new component. A cell that was a shell cell
+//    keeps its label; one that just became a shell cell takes the old
+//    component whose region contains its generator.
+std::vector<std::vector<int>> ComponentTracker::OldLabels(const VoroMesh2D &mesh, const std::vector<int> &shell,
+                                                          const Partition &p)
+{
+    std::vector<std::vector<int>> compOld(p.K);
     for (int i : shell) {
         int lab = mCellLabel[i];
         if (lab < 0) {
@@ -313,11 +378,19 @@ float ComponentTracker::Update(const VoroMesh2D &mesh, const std::vector<Vec2> &
             mInheritedCells += lab >= 0;
         }
         if (lab >= 0)
-            compOld[compOf(i)].push_back(lab);
+            compOld[p.CompOf(i)].push_back(lab);
     }
+    return compOld;
+}
+
+// 6. IDs for the new components, and the events that explain them. Returns
+//    the ID of each new component.
+std::vector<int> ComponentTracker::AssignIds(std::vector<std::vector<int>> &compOld, const Partition &p)
+{
+    const int                    K = p.K;
     std::unordered_map<int, int> prevIndex; // old ID -> index in mComponents
-    for (int p = 0; p < (int)mComponents.size(); ++p)
-        prevIndex[mComponents[p].id] = p;
+    for (int q = 0; q < (int)mComponents.size(); ++q)
+        prevIndex[mComponents[q].id] = q;
     const int P = (int)mComponents.size();
 
     // Clusters of components and old IDs linked by a shared label (serial: a
@@ -345,10 +418,9 @@ float ComponentTracker::Update(const VoroMesh2D &mesh, const std::vector<Vec2> &
     std::vector<std::vector<int>> clComps(K + P), clOld(K + P);
     for (int k = 0; k < K; ++k)
         clComps[clFind(k)].push_back(k);
-    for (int p = 0; p < P; ++p)
-        clOld[clFind(K + p)].push_back(p);
+    for (int q = 0; q < P; ++q)
+        clOld[clFind(K + q)].push_back(q);
 
-    // ---- 6. IDs and events ----------------------------------------------------
     std::vector<int> newId(K, -1);
     for (int c = 0; c < K + P; ++c) {
         const std::vector<int> &N = clComps[c], &O = clOld[c];
@@ -364,20 +436,20 @@ float ComponentTracker::Update(const VoroMesh2D &mesh, const std::vector<Vec2> &
         // The largest old component survives a merge (ties: lowest ID, as O is
         // in ID order) ...
         int survivor = O[0];
-        for (int p : O)
-            if (mComponents[p].mass.area > mComponents[survivor].mass.area)
-                survivor = p;
+        for (int q : O)
+            if (mComponents[q].mass.area > mComponents[survivor].mass.area)
+                survivor = q;
         const int sid    = mComponents[survivor].id;
         MassProps parent = mComponents[survivor].mass;
         if (O.size() > 1) {
             ComponentEvent ev{ComponentEvent::Type::Merged, sid, parent, {}, {}};
             std::vector<MassProps> all;
-            for (int p : O) {
-                all.push_back(mComponents[p].mass);
-                if (p == survivor)
+            for (int q : O) {
+                all.push_back(mComponents[q].mass);
+                if (q == survivor)
                     continue;
-                ev.others.push_back(mComponents[p].id);
-                ev.othersBefore.push_back(mComponents[p].mass);
+                ev.others.push_back(mComponents[q].id);
+                ev.othersBefore.push_back(mComponents[q].mass);
             }
             mEvents.push_back(std::move(ev));
             parent = Combine(all.data(), (int)all.size());
@@ -385,7 +457,7 @@ float ComponentTracker::Update(const VoroMesh2D &mesh, const std::vector<Vec2> &
         // ... and the largest new piece keeps its ID.
         int largest = N[0];
         for (int k : N)
-            if (compProps[k].area > compProps[largest].area)
+            if (p.compProps[k].area > p.compProps[largest].area)
                 largest = k;
         newId[largest] = sid;
         if (N.size() > 1) {
@@ -396,25 +468,31 @@ float ComponentTracker::Update(const VoroMesh2D &mesh, const std::vector<Vec2> &
                     ev.others.push_back(newId[k]);
                 }
             mEvents.push_back(std::move(ev));
-        } else if (O.size() == 1 && (!SameProps(compProps[largest], parent) ||
-                                     compLoops[largest] != mComponents[survivor].loops)) {
+        } else if (O.size() == 1 && (!SameProps(p.compProps[largest], parent) ||
+                                     p.compLoops[largest] != mComponents[survivor].loops)) {
             mEvents.push_back({ComponentEvent::Type::Changed, sid, parent, {}, {}});
         }
     }
     for (int c = 0; c < K + P; ++c)
         if (clComps[c].empty())
-            for (int p : clOld[c])
-                mEvents.push_back({ComponentEvent::Type::Destroyed, mComponents[p].id, mComponents[p].mass, {}, {}});
+            for (int q : clOld[c])
+                mEvents.push_back({ComponentEvent::Type::Destroyed, mComponents[q].id, mComponents[q].mass, {}, {}});
+    return newId;
+}
 
-    // ---- 7. New state ---------------------------------------------------------
+// 7. The new state: components, shell cell labels, and regions.
+void ComponentTracker::Commit(const VoroMesh2D &mesh, const std::vector<int> &shell, const Partition &p,
+                              const std::vector<int> &newId)
+{
+    const int K = p.K;
     mComponents.resize(K);
     for (int k = 0; k < K; ++k)
-        mComponents[k] = {newId[k], compProps[k], compLoops[k]};
+        mComponents[k] = {newId[k], p.compProps[k], p.compLoops[k]};
     std::sort(mComponents.begin(), mComponents.end(), [](const Component &a, const Component &b) { return a.id < b.id; });
 
     std::fill(mCellLabel.begin(), mCellLabel.end(), -1);
     for (int i : shell)
-        mCellLabel[i] = newId[compOf(i)];
+        mCellLabel[i] = newId[p.CompOf(i)];
 
     mRegions.assign(K, Region{});
     for (int k = 0; k < K; ++k) {
@@ -423,24 +501,26 @@ float ComponentTracker::Update(const VoroMesh2D &mesh, const std::vector<Vec2> &
         mRegions[k].hi = {-FLT_MAX, -FLT_MAX};
     }
     for (size_t e = 0; e < mesh.edges.size(); ++e) {
-        Region &r = mRegions[compOf(mesh.edgeCell[e])];
-        Vec2    p = mesh.vertices[mesh.edges[e][0]], q = mesh.vertices[mesh.edges[e][1]];
-        r.edges.push_back({p, q});
-        r.lo = {std::min({r.lo.x, p.x, q.x}), std::min({r.lo.y, p.y, q.y})};
-        r.hi = {std::max({r.hi.x, p.x, q.x}), std::max({r.hi.y, p.y, q.y})};
+        Region &r = mRegions[p.CompOf(mesh.edgeCell[e])];
+        Vec2    a = mesh.vertices[mesh.edges[e][0]], b = mesh.vertices[mesh.edges[e][1]];
+        r.edges.push_back({a, b});
+        r.lo = {std::min({r.lo.x, a.x, b.x}), std::min({r.lo.y, a.y, b.y})};
+        r.hi = {std::max({r.hi.x, a.x, b.x}), std::max({r.hi.y, a.y, b.y})};
     }
+}
 
-    // Target points: their owner's label, or the region around a non-shell owner.
-    mTargetLabel.assign(targets.size(), -1);
-    for (size_t t = 0; t < targets.size(); ++t) {
-        if (!(targets[t].x >= 0.0f))
+// 8. Surface points: their owner's label, or the region around a non-shell owner.
+void ComponentTracker::LabelPoints(const VoroMesh2D &mesh, const std::vector<Vec2> &points)
+{
+    mPointLabel.assign(points.size(), -1);
+    for (size_t t = 0; t < points.size(); ++t) {
+        if (!(points[t].x >= 0.0f))
             continue;
-        int owner = t < mesh.targetOwner.size() ? mesh.targetOwner[t] : -1;
+        int owner = t < mesh.pointOwner.size() ? mesh.pointOwner[t] : -1;
         int lab   = owner < 0 ? -1 : mCellLabel[owner] >= 0 ? mCellLabel[owner] : Locate(mesh.generators[owner]);
-        mTargetLabel[t] = lab;
-        mOrphanTargets += lab < 0;
+        mPointLabel[t] = lab;
+        mOrphanPoints += lab < 0;
     }
-    return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
 } // namespace voromesh

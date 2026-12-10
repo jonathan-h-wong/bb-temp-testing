@@ -34,17 +34,16 @@ CpuSampler::CpuSampler(float width, float height, float radius, int trials, unsi
     ResampleAll();
 }
 
-float CpuSampler::Resample(int cx0, int cy0, int cx1, int cy1)
+float CpuSampler::Resample(const grid::CellRect &cells)
 {
-    auto t0 = std::chrono::steady_clock::now();
-    cx0 = std::max(cx0, 0), cy0 = std::max(cy0, 0);
-    cx1 = std::min(cx1, mGridW), cy1 = std::min(cy1, mGridH);
-    if (cx0 >= cx1 || cy0 >= cy1)
+    auto                 t0 = std::chrono::steady_clock::now();
+    const grid::CellRect c  = cells.Clamped(mGridW, mGridH);
+    if (c.Empty())
         return 0.0f;
 
     mOrder.clear();
-    for (int cy = cy0; cy < cy1; ++cy)
-        for (int cx = cx0; cx < cx1; ++cx) {
+    for (int cy = c.y0; cy < c.y1; ++cy)
+        for (int cx = c.x0; cx < c.x1; ++cx) {
             mCells[size_t(cy) * mGridW + cx] = Sample{-1.0f, -1.0f};
             mOrder.push_back(cy * mGridW + cx);
         }
@@ -86,11 +85,11 @@ float CpuSampler::Resample(int cx0, int cy0, int cx1, int cy1)
     return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
-bool CpuSampler::Verify(int cx0, int cy0, int cx1, int cy1) const
+bool CpuSampler::Verify(const grid::CellRect &cells) const
 {
     float r2 = mRadius * mRadius;
-    int vx0 = std::max(cx0 - 2, 0), vx1 = std::min(cx1 + 2, mGridW);
-    int vy0 = std::max(cy0 - 2, 0), vy1 = std::min(cy1 + 2, mGridH);
+    int vx0 = std::max(cells.x0 - 2, 0), vx1 = std::min(cells.x1 + 2, mGridW);
+    int vy0 = std::max(cells.y0 - 2, 0), vy1 = std::min(cells.y1 + 2, mGridH);
     for (int cy = vy0; cy < vy1; ++cy) {
         for (int cx = vx0; cx < vx1; ++cx) {
             Sample a = mCells[size_t(cy) * mGridW + cx];

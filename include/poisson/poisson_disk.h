@@ -8,6 +8,8 @@
 // cleared and refilled while the samples around it stay fixed and act as
 // constraints, so the full sample set remains a valid Poisson disk set.
 // ---------------------------------------------------------------------------
+#include "grid/cell_rect.h"
+
 #include <vector>
 
 namespace poisson {
@@ -27,16 +29,19 @@ public:
     Sampler(const Sampler &) = delete;
     Sampler &operator=(const Sampler &) = delete;
 
-    /// Clears cells [cx0,cx1) x [cy0,cy1) (clamped to the grid), throws
-    /// `trials` rounds of darts into them, and copies the region back into
-    /// Cells(). Every call uses fresh random numbers. Returns GPU time in ms.
-    float Resample(int cx0, int cy0, int cx1, int cy1);
-    float ResampleAll() { return Resample(0, 0, mGridW, mGridH); }
+    /// Clears the cells in `cells` (clamped to the grid), throws `trials`
+    /// rounds of darts into them, and copies the region back into Cells().
+    /// Every call uses fresh random numbers. Returns GPU time in ms.
+    float Resample(const grid::CellRect &cells);
+    float ResampleAll() { return Resample(All()); }
 
-    /// Host-side check that no two samples touching the given cell region
-    /// (expanded by the 2-cell conflict radius) are closer than `radius`.
-    bool Verify(int cx0, int cy0, int cx1, int cy1) const;
-    bool VerifyAll() const { return Verify(0, 0, mGridW, mGridH); }
+    /// Host-side check that no two samples touching `cells` (expanded by the
+    /// 2-cell conflict radius) are closer than `radius`.
+    bool Verify(const grid::CellRect &cells) const;
+    bool VerifyAll() const { return Verify(All()); }
+
+    /// Every cell of the grid.
+    grid::CellRect All() const { return {0, 0, mGridW, mGridH}; }
 
     /// Host mirror of the grid, row-major, GridW() * GridH() entries.
     const std::vector<Sample> &Cells() const { return mCells; }

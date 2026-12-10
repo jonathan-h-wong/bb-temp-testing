@@ -140,8 +140,8 @@ int Run(int argc, char **argv)
     auto resampleChunk = [&](int chunkX, int chunkY) {
         int cx0 = chunkX * chunkCells, cy0 = chunkY * chunkCells;
         int cx1 = cx0 + chunkCells, cy1 = cy0 + chunkCells;
-        lastGpuMs = sampler->Resample(cx0, cy0, cx1, cy1);
-        allValid  = allValid && sampler->Verify(cx0, cy0, cx1, cy1);
+        lastGpuMs = sampler->Resample({cx0, cy0, cx1, cy1});
+        allValid  = allValid && sampler->Verify({cx0, cy0, cx1, cy1});
         ++resamples;
         pointsDirty = true;
         flashes.push_back({cx0, cy0, cx1, cy1, 0.0f});

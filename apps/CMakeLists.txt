@@ -19,13 +19,25 @@ add_executable(poisson_demo poisson_demo.cpp)
 
 target_link_libraries(poisson_demo PRIVATE poisson glfw OpenGL::GL)
 
-# 2D VoroMesh of a heart: canvas + VoroLoss optimisation on a Jolt job pool
+# 2D VoroMesh of a heart: canvas + VoroLoss optimisation on a Jolt job pool.
+# voromesh_editor is the GL-free part (the edit pipeline, diagnostics and the
+# scripted edits), shared by the demo and the tests.
+add_library(voromesh_editor
+    voromesh_demo/editor.cpp
+    voromesh_demo/diagnostics.cpp
+    voromesh_demo/script.cpp
+)
+
+target_include_directories(voromesh_editor PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+target_link_libraries(voromesh_editor PUBLIC voromesh poisson_cpu)
+
 find_path(STB_INCLUDE_DIRS "stb_image_write.h")
 
-add_executable(voromesh_demo voromesh_demo.cpp)
+add_executable(voromesh_demo voromesh_demo.cpp voromesh_demo/render.cpp)
 
 target_include_directories(voromesh_demo PRIVATE ${STB_INCLUDE_DIRS})
 
 find_package(Jolt CONFIG REQUIRED)
 
-target_link_libraries(voromesh_demo PRIVATE voromesh poisson_cpu glfw OpenGL::GL Jolt::Jolt)
+target_link_libraries(voromesh_demo PRIVATE voromesh_editor glfw OpenGL::GL Jolt::Jolt)

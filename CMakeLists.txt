@@ -10,6 +10,8 @@ enable_language(CUDA)
 set(CMAKE_CUDA_STANDARD 17)
 set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 
-# Library (shared algorithm/simulation code) and entry-point executables
+# Library (shared algorithm/simulation code), entry-point executables, tests
+enable_testing()
 add_subdirectory(src)
 add_subdirectory(apps)
+add_subdirectory(tests)
