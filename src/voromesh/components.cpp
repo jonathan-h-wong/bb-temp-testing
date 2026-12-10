@@ -162,6 +162,11 @@ void ComponentTracker::Clear()
     mEvents.clear();
 }
 
+void ComponentTracker::ForgetCells()
+{
+    std::fill(mCellLabel.begin(), mCellLabel.end(), -1);
+}
+
 const ComponentTracker::Component *ComponentTracker::Find(int id) const
 {
     auto it = std::lower_bound(mComponents.begin(), mComponents.end(), id,

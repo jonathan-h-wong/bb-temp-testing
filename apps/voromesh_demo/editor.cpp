@@ -13,14 +13,34 @@ Editor::Editor(float radius, float voxel, const voromesh::OptimizerParams &param
 float Editor::Reset(unsigned seed)
 {
     mCanvas.RasterizeShape(voromesh::MakeHeart(0.5f * kDomain, 0.5f * kDomain, 0.8f * kDomain, 4096));
+    float ms = Reseed(seed);
+    mTracker.Clear();
+    UpdateComponents();
+    return ms;
+}
+
+float Editor::Regrid(float radius, unsigned seed)
+{
+    // The spacing sizes the optimiser's grids, reaches and learning rate, so
+    // it gets a new optimiser (same settings, same executor).
+    voromesh::Executor *exec = mOpt.GetExecutor();
+    mRadius                  = radius;
+    mOpt                     = voromesh::VoroOptimizer(kDomain, kDomain, radius, mOpt.Params());
+    mOpt.SetExecutor(exec);
+    float ms = Reseed(seed);
+    mTracker.ForgetCells(); // cell indices now name the new grid's cells
+    UpdateComponents();
+    return ms;
+}
+
+float Editor::Reseed(unsigned seed)
+{
     mOpt.SetTargets(mCanvas.Points());
     mOpt.SetOccupancy(mCanvas.InsideMasks(), mCanvas.TilesX(), mCanvas.TilesY(), mCanvas.VoxelSize());
     mSampler = std::make_unique<poisson::CpuSampler>(kDomain, kDomain, mRadius, 30, seed);
     mOpt.SetGenerators(Generators(), mSampler->GridW(), mSampler->GridH(), mSampler->CellSize());
     float ms = mOpt.Optimize();
     mMesh    = mOpt.Extract();
-    mTracker.Clear();
-    UpdateComponents();
     return ms;
 }
 

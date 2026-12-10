@@ -9,6 +9,10 @@
 //                   kinematics, and golden label checksums
 //   batched edits   two far-apart edits before one Extract(): the
 //                   incremental result matches a from-scratch extraction
+//   regrid          re-meshing the edited shape at another Poisson radius
+//                   keeps the edits and the component IDs
+//   thin cut        a cut narrower than the default spacing separates the
+//                   pieces once the generators are fine enough
 //
 // The golden checksums pin the exact output of the default settings. They
 // are what makes a refactor safe to check: if one changes when behaviour was
@@ -124,6 +128,88 @@ void TestScriptedEdits(Executor *exec, const char *label)
     CHECK(kinError < 1e-4f);
 }
 
+void Apply(Editor &editor, const demo::Drag &d)
+{
+    for (Vec2 c : demo::StampCentres(d)) {
+        demo::EditTiming t;
+        EditRegion       region;
+        editor.Stamp(c, d.r, d.add, t, region);
+    }
+}
+
+std::vector<int> ComponentIds(const Editor &editor)
+{
+    std::vector<int> ids;
+    for (const auto &c : editor.Tracker().Components())
+        ids.push_back(c.id);
+    return ids;
+}
+
+// ---------------------------------------------------------------------------
+// After the scripted edits, re-mesh the edited shape finer and back. The edits
+// stay and the mesh stays consistent with the canvas. Going finer, every
+// component keeps its ID (and pieces the coarse grid missed may appear).
+// Going coarser, pieces smaller than about one generator disc can vanish, but
+// the main body keeps its ID.
+void TestRegrid()
+{
+    std::printf("regrid\n");
+    Editor editor(24.0f, 1.0f, OptimizerParams{});
+    editor.Reset(1);
+    for (const demo::Drag &d : demo::ScriptedDrags())
+        Apply(editor, d);
+    const std::vector<int> before  = ComponentIds(editor);
+    const size_t           surface = editor.Canvas().SurfaceCount();
+    int                    body    = -1;
+    float                  bodyArea = 0.0f;
+    for (const auto &c : editor.Tracker().Components())
+        if (c.mass.area > bodyArea)
+            body = c.id, bodyArea = c.mass.area;
+
+    unsigned seed = 2;
+    for (float r : {12.0f, 24.0f}) {
+        bool finer = r < editor.Radius();
+        editor.Regrid(r, seed++);
+        std::vector<int> after = ComponentIds(editor);
+        std::printf("  r = %2.0f: %d x %d cells, %zu component(s)\n", r, editor.Sampler().GridW(),
+                    editor.Sampler().GridH(), after.size());
+        CHECK(editor.Radius() == r);
+        CHECK(editor.Canvas().SurfaceCount() == surface); // the edits are kept
+        CHECK(editor.Mesh().watertight);
+        CHECK(editor.Tracker().UnattachedHoles() == 0);
+        CHECK(demo::VerifyComponents(editor));
+        CHECK(std::find(after.begin(), after.end(), body) != after.end());
+        if (finer)
+            for (int id : before)
+                CHECK(std::find(after.begin(), after.end(), id) != after.end());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A cut narrower than the default generator spacing: a 16-voxel-wide slit top
+// to bottom splits the canvas in two. Cells 24 apart straddle the slit and
+// keep the halves joined; cells 8 apart resolve it. (Measured: a cut
+// separates once it is about one spacing wide; right at that width the local
+// optimisation may need a global re-mesh, Regrid, to finish.)
+void TestThinCut()
+{
+    std::printf("thin cut\n");
+    const demo::Drag slit{"slit", {512, 20}, {512, 1000}, 8, false};
+    for (float r : {24.0f, 8.0f}) {
+        Editor editor(r, 1.0f, OptimizerParams{});
+        editor.Reset(1);
+        Apply(editor, slit);
+        size_t mesh = editor.Tracker().Components().size();
+        std::printf("  r = %2.0f: %zu mesh component(s)\n", r, mesh);
+        bool consistent = demo::VerifyComponents(editor);
+        CHECK(editor.Mesh().watertight);
+        if (r == 24.0f)
+            CHECK(mesh == 1); // too coarse: the halves stay joined
+        else
+            CHECK(mesh == 2 && consistent);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Two carves on opposite lobes with no extraction in between: the dirty
 // region keeps them apart, and the incremental mesh must equal a fresh
@@ -195,6 +281,8 @@ int main()
         TestScriptedEdits(&exec, "Jolt pool");
 
         TestBatchedEdits();
+        TestRegrid();
+        TestThinCut();
     }
     JPH::UnregisterTypes();
     delete JPH::Factory::sInstance;

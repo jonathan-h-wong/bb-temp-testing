@@ -58,6 +58,7 @@ void Renderer::Rebuild(const Editor &editor)
     const voromesh::ComponentTracker &tracker = editor.Tracker();
     const voromesh::Canvas           &canvas  = editor.Canvas();
 
+    mRadius = editor.Radius();
     mBatches.clear();
     mCellLines.clear();
     mBoundaryLines.clear();

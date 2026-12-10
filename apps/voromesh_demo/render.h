@@ -30,10 +30,8 @@ struct ViewOptions
 class Renderer
 {
 public:
-    /// `radius` (the Poisson radius) sizes the generator points.
-    explicit Renderer(float radius) : mRadius(radius) {}
-
-    /// Rebuilds the geometry from the editor; call whenever the mesh changes.
+    /// Rebuilds the geometry from the editor; call whenever the mesh (or the
+    /// Poisson radius, which sizes the generator points) changes.
     void Rebuild(const Editor &editor);
     /// Highlights a re-optimised region for a moment.
     void Flash(const voromesh::Box &box);
@@ -57,7 +55,7 @@ private:
         float         age;
     };
 
-    float                  mRadius;
+    float                  mRadius = 1.0f; // Poisson radius
     std::vector<Batch>     mBatches;
     std::vector<float>     mCellLines, mBoundaryLines, mUnlabelled;
     std::vector<FlashRect> mFlashes;

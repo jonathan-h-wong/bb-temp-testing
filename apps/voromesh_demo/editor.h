@@ -67,6 +67,13 @@ public:
     /// optimisation. Returns the optimisation time in ms.
     float Reset(unsigned seed);
 
+    /// Replaces the generators with a fresh Poisson set of spacing `radius`
+    /// over the current canvas (edits are kept), optimised globally. A
+    /// smaller radius gives finer Voronoi cells, so narrower cuts and features
+    /// survive; the cost of every stage grows about as 1 / radius^2.
+    /// Component IDs carry over by region. Returns the optimisation time in ms.
+    float Regrid(float radius, unsigned seed);
+
     /// One brush stamp through the whole local pipeline. Returns false (and
     /// does nothing else) if the stamp did not change the canvas. `region`
     /// receives the stamp's footprint at each stage.
@@ -88,6 +95,10 @@ public:
 private:
     /// The sampler's cells, which are the generators by cell index.
     const Vec2 *Generators() const;
+
+    /// Copies the whole canvas into the optimiser, seeds a fresh Poisson set,
+    /// optimises it globally and extracts. Returns the optimisation time in ms.
+    float Reseed(unsigned seed);
 
     /// Components of the new mesh, then the surface points' labels into the
     /// canvas. Returns how many changed: the splat buffer entries to re-upload.

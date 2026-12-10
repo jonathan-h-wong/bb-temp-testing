@@ -112,6 +112,12 @@ public:
     /// Forgets every component and label; IDs restart at 0.
     void Clear();
 
+    /// Forgets the per-cell labels but keeps the components and their
+    /// regions. For when cell indices change meaning (a new generator grid):
+    /// the next Update() re-identifies every shell cell by the region it lies
+    /// in, so component IDs carry over to the new cells.
+    void ForgetCells();
+
     /// Recomputes components for `mesh`, carrying IDs over from the previous
     /// update. `points` are the surface points (by point ID) that
     /// `mesh.pointOwner` refers to. Returns the CPU time in ms.

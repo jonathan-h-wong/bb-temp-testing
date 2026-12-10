@@ -13,7 +13,11 @@
 // Controls
 //   Left drag     carve (disc -> outside)
 //   Right drag    add (disc -> inside)
-//   Wheel / [ ]   brush radius
+//   Wheel / [ ]   brush radius (down to 2 voxels)
+//   , / .         finer / coarser generators: the Poisson radius steps along
+//                 6 8 12 16 24 32 48, and the current shape is re-meshed
+//                 (edits and component IDs are kept). Finer cells resolve
+//                 narrower cuts and features, at a cost of about 1 / radius^2.
 //   - / =         fewer / more optimisation steps per stamp (0 shows the raw reseed)
 //   R             reset to the heart (global optimisation)
 //   F / V         toggle fill (interior + shell cells) / surface-band cell edges
@@ -23,7 +27,8 @@
 //   Esc           quit (prints edit timing statistics)
 //
 // Usage: voromesh_demo [radius=24] [raster=1024] [localIterations=100] [--threads N] [--shot prefix]
-//   radius            Poisson radius of the generators (domain is 1024 x 1024)
+//   radius            starting Poisson radius of the generators (domain is
+//                     1024 x 1024); change it at runtime with , and .
 //   raster            canvas resolution across the domain (voxel = 1024 / raster)
 //   localIterations   optimisation steps after each stamp
 //   --threads         threads for the parallel loops (default: all hardware
@@ -122,6 +127,30 @@ struct JoltRuntime
 // ---------------------------------------------------------------------------
 // Input
 // ---------------------------------------------------------------------------
+
+// The smallest brush, in canvas voxels: below a voxel a stamp changes nothing.
+constexpr float kMinBrushVoxels = 2.0f;
+
+// The Poisson radii , and . step through (world units; the domain is 1024).
+constexpr float kRadii[] = {6, 8, 12, 16, 24, 32, 48};
+
+// The next radius on the ladder below (step < 0) or above (step > 0) r, or r
+// itself at either end. A starting radius between rungs steps to the
+// neighbouring rung.
+float NextRadius(float r, int step)
+{
+    float next = r;
+    if (step < 0) {
+        for (float c : kRadii)
+            if (c < r)
+                next = c; // the largest rung below r
+    } else {
+        for (auto it = std::rbegin(kRadii); it != std::rend(kRadii); ++it)
+            if (*it > r)
+                next = *it; // the smallest rung above r
+    }
+    return next;
+}
 struct Input
 {
     bool   reset          = false;
@@ -132,6 +161,7 @@ struct Input
     bool   toggleComps    = false;
     bool   toggleParallel = false;
     int    brushStep      = 0;
+    int    radiusStep     = 0;
     int    iterStep       = 0;
     double scroll         = 0.0;
 };
@@ -152,6 +182,8 @@ void KeyCallback(GLFWwindow *window, int key, int, int action, int)
     case GLFW_KEY_P:             in->toggleParallel = true; break;
     case GLFW_KEY_RIGHT_BRACKET: in->brushStep = +1; break;
     case GLFW_KEY_LEFT_BRACKET:  in->brushStep = -1; break;
+    case GLFW_KEY_COMMA:         in->radiusStep = -1; break;
+    case GLFW_KEY_PERIOD:        in->radiusStep = +1; break;
     case GLFW_KEY_EQUAL:         in->iterStep = +1; break;
     case GLFW_KEY_MINUS:         in->iterStep = -1; break;
     default: break;
@@ -270,9 +302,24 @@ void RunInteractive(Session &s, GLFWwindow *window, voromesh::Executor *exec, in
         }
         if (input.brushStep != 0 || input.scroll != 0.0) {
             float steps = float(input.brushStep) + float(input.scroll);
-            brush       = std::clamp(brush * std::pow(1.15f, steps), 8.0f, 250.0f);
+            brush       = std::clamp(brush * std::pow(1.15f, steps), kMinBrushVoxels * editor.Canvas().VoxelSize(),
+                                     250.0f);
             input.brushStep = 0;
             input.scroll    = 0.0;
+        }
+        if (input.radiusStep != 0) {
+            float r = editor.Radius(), next = NextRadius(r, input.radiusStep);
+            if (next != r) {
+                float ms = editor.Regrid(next, ++seed);
+                std::printf("Poisson radius %.0f -> %d x %d generator cells (regrid + global optimisation %.0f ms)\n",
+                            next, editor.Sampler().GridW(), editor.Sampler().GridH(), ms);
+                PrintEvents(editor.Tracker());
+                s.renderer.Rebuild(editor);
+            } else {
+                std::printf("Poisson radius %.0f is the %s on the ladder\n", r,
+                            input.radiusStep < 0 ? "finest" : "coarsest");
+            }
+            input.radiusStep = 0;
         }
         if (input.iterStep != 0) {
             // Step along a fixed ladder, starting from the nearest rung.
@@ -347,10 +394,10 @@ void RunInteractive(Session &s, GLFWwindow *window, voromesh::Executor *exec, in
             const EditTiming           &last = s.last;
             char title[448];
             std::snprintf(title, sizeof(title),
-                          "VoroMesh 2D [%s] | brush %.0f | opt %d it | last edit %.2f ms (canvas %.2f, in %.2f, "
-                          "poisson %.2f, opt %.2f, extract %.2f, comps %.2f) | %zu edits | %d shell / %d band cells | "
-                          "%s, %d loop(s), %zu component(s) | %.0f fps",
-                          parallel ? (std::to_string(threads) + " threads").c_str() : "serial", brush,
+                          "VoroMesh 2D [%s] | brush %.0f | r %.0f | opt %d it | last edit %.2f ms (canvas %.2f, "
+                          "in %.2f, poisson %.2f, opt %.2f, extract %.2f, comps %.2f) | %zu edits | "
+                          "%d shell / %d band cells | %s, %d loop(s), %zu component(s) | %.0f fps",
+                          parallel ? (std::to_string(threads) + " threads").c_str() : "serial", brush, editor.Radius(),
                           editor.LocalIterations(), last.totalMs, last.canvasMs, last.inputsMs,
                           last.poissonMs, last.optimizeMs, last.extractMs, last.componentsMs, s.stats.edits.size(),
                           mesh.shellCells, mesh.bandCells, mesh.watertight ? "watertight" : "NOT WATERTIGHT",
@@ -401,7 +448,7 @@ int Run(const Options &opt)
     glfwMakeContextCurrent(window);
     glfwSwapInterval(1);
 
-    Session s{editor, Renderer(opt.radius), {}, {}, {}};
+    Session s{editor, Renderer{}, {}, {}, {}};
     s.renderer.Rebuild(editor);
     int rc = 0;
     if (!opt.shot.empty())
